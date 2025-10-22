@@ -1,0 +1,88 @@
+try:
+    from django.urls import path
+    from django.shortcuts import redirect
+    from django.urls import reverse
+    from django.http import HttpResponse
+    from django.conf import settings
+    from urllib.parse import urlencode
+except:
+    pass
+import logging
+
+class MsalViews:
+    def __init__(self, ms_identity_web):
+        self.logger = logging.getLogger('MsalViewsLogger')
+        self.ms_identity_web = ms_identity_web
+        self.prefix = self.ms_identity_web.aad_config.django.auth_endpoints.prefix + "/"
+        self.endpoints = self.ms_identity_web.aad_config.django.auth_endpoints
+
+    def url_patterns(self):
+        return [
+            path(self.endpoints.sign_in, self.sign_in, name=self.endpoints.sign_in),
+            path(self.endpoints.edit_profile, self.edit_profile, name=self.endpoints.edit_profile),
+            path(self.endpoints.redirect, self.aad_redirect, name=self.endpoints.redirect),
+            path(self.endpoints.sign_out, self.sign_out, name=self.endpoints.sign_out),
+            path(self.endpoints.post_sign_out, self.post_sign_out, name=self.endpoints.post_sign_out),
+        ]
+
+    # def sign_in(self, request):
+    #     self.logger.debug(f"{self.prefix}{self.endpoints.sign_in}: request received. will redirect browser to login")
+    #     auth_url = self.ms_identity_web.get_auth_url(redirect_uri=request.build_absolute_uri(reverse(self.endpoints.redirect)))
+    #     return redirect(auth_url)
+    def sign_in(self, request):
+        self.logger.debug(f"{self.prefix}{self.endpoints.sign_in}: request received. will redirect browser to login")
+
+        # Step 1: Capture ?next=... from original request
+        next_url = request.GET.get("next", "/")
+
+        # Step 2: Store it in session so you can use it later in `auth_redirect`
+        request.session["post_login_redirect"] = next_url
+
+        # Step 3: Build redirect URI for auth
+        redirect_uri = request.build_absolute_uri(reverse(self.endpoints.redirect))
+        auth_url = self.ms_identity_web.get_auth_url(redirect_uri=redirect_uri)
+
+        return redirect(auth_url)
+
+    def edit_profile(self, request):
+        self.logger.debug(f"{self.prefix}{self.endpoints.edit_profile}: request received. will redirect browser to edit profile")
+        auth_url = self.ms_identity_web.get_auth_url(
+                redirect_uri=request.build_absolute_uri(reverse(self.endpoints.redirect)),
+                b2c_policy=self.ms_identity_web.aad_config.b2c.profile)
+        return redirect(auth_url)
+
+    # def aad_redirect(self, request):
+    #     try:
+    #         self.logger.debug(f"{self.prefix}{self.endpoints.redirect}: request received. will process params")
+    #         return self.ms_identity_web.process_auth_redirect(
+    #         redirect_uri=request.build_absolute_uri(reverse(self.endpoints.redirect)),
+    #         afterwards_go_to_url=reverse('index'))
+    #     except:
+    #         return self.sign_in(request)
+
+    def aad_redirect(self, request):
+        try:
+            self.logger.debug(f"{self.prefix}{self.endpoints.redirect}: request received. will process params")
+
+            # Pull the stored redirect path from session
+            redirect_after_login = request.session.pop("post_login_redirect", reverse('index'))
+
+            return self.ms_identity_web.process_auth_redirect(
+                redirect_uri=request.build_absolute_uri(reverse(self.endpoints.redirect)),
+                afterwards_go_to_url=redirect_after_login
+            )
+        except:
+            return self.sign_in(request)
+
+    def sign_out(self, request):
+        self.logger.debug(f"{self.prefix}{self.endpoints.sign_out}: signing out username: {request.identity_context_data.username}")
+        response = HttpResponse("Logged out successfully")
+        response.delete_cookie(settings.SESSION_COOKIE_NAME)
+        return self.ms_identity_web.sign_out(request.build_absolute_uri(reverse(self.endpoints.post_sign_out)))   
+
+    def post_sign_out(self, request):
+        self.logger.debug(f"{self.prefix}{self.endpoints.post_sign_out}: clearing session for username: {request.identity_context_data.username}")
+        self.ms_identity_web.remove_user(request.identity_context_data.username)  # remove user auth from session on successful logout
+        response = HttpResponse("Logged out successfully")
+        response.delete_cookie(settings.SESSION_COOKIE_NAME)
+        return redirect(reverse('index'))                   # take us back to the home page
